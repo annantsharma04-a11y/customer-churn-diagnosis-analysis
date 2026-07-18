@@ -1,0 +1,4 @@
+risk_segment,customer_count,avg_predicted_prob,actual_churn_rate,monthly_revenue_exposed,expected_monthly_revenue_loss,expected_annual_revenue_loss
+High,1510,0.65,0.65,123851.6,80586.85,967042.21
+Medium,1465,0.37,0.35,102345.2,38126.24,457514.89
+Low,4068,0.09,0.09,229919.8,20417.76,245013.1
