@@ -235,3 +235,127 @@ SELECT
 FROM customers_clean
 GROUP BY tenure_bucket
 ORDER BY MIN(tenure);
+
+
+-- =============================================================
+-- Q16: Reusable view — churn summary by contract x internet service (CTE-based)
+--
+-- Built with a CTE (segment_stats) so the raw aggregation is computed once and
+-- the churn-rate percentage is derived from it in a separate, readable step,
+-- rather than repeating the FILTER/COUNT logic inline. Saved as a view so
+-- Power BI (Phase 5) and later notebooks can query it directly instead of
+-- re-deriving this aggregation every time.
+-- =============================================================
+DROP VIEW IF EXISTS v_segment_churn_summary;
+
+CREATE VIEW v_segment_churn_summary AS
+WITH segment_stats AS (
+    SELECT
+        contract,
+        internet_service,
+        COUNT(*) AS total_customers,
+        COUNT(*) FILTER (WHERE churn = 'Yes') AS churned_customers,
+        ROUND(SUM(monthly_charges) FILTER (WHERE churn = 'Yes'), 2) AS monthly_revenue_at_risk
+    FROM customers_clean
+    GROUP BY contract, internet_service
+)
+SELECT
+    contract,
+    internet_service,
+    total_customers,
+    churned_customers,
+    ROUND(100.0 * churned_customers / total_customers, 2) AS churn_rate_pct,
+    monthly_revenue_at_risk
+FROM segment_stats;
+
+-- Example usage:
+SELECT * FROM v_segment_churn_summary ORDER BY churn_rate_pct DESC LIMIT 5;
+
+
+-- =============================================================
+-- Q17: Window functions — rank segments by churn rate, and find the minimum
+-- set of segments that account for the majority of revenue at risk.
+-- Result: Month-to-month + Fiber optic ranks #1 by churn rate (54.61%) AND
+-- alone accounts for 72.22% of all monthly revenue at risk across every
+-- contract x internet-service segment — a single, clearly targetable segment
+-- driving nearly three-quarters of the financial exposure.
+-- =============================================================
+WITH segment_risk AS (
+    SELECT contract, internet_service, churn_rate_pct, monthly_revenue_at_risk
+    FROM v_segment_churn_summary
+    WHERE total_customers >= 30
+)
+SELECT
+    contract,
+    internet_service,
+    churn_rate_pct,
+    monthly_revenue_at_risk,
+    RANK() OVER (ORDER BY churn_rate_pct DESC) AS churn_rate_rank,
+    ROUND(100.0 * SUM(monthly_revenue_at_risk) OVER (
+            ORDER BY monthly_revenue_at_risk DESC
+            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) / SUM(monthly_revenue_at_risk) OVER (), 2) AS cumulative_pct_of_revenue_at_risk
+FROM segment_risk
+ORDER BY monthly_revenue_at_risk DESC;
+
+
+-- =============================================================
+-- Q18: Distribution — how are customers spread across MonthlyCharges bands,
+-- and does churn rate climb with price?
+-- Result: churn rate rises steadily from 8.97% in the cheapest band
+-- ($18.25-$19.95) to 36.91% in the $80-$99.95 band, only dipping slightly in
+-- the most expensive band — pricing pressure compounds the contract/internet
+-- risk factors above rather than acting as an independent driver.
+-- =============================================================
+SELECT
+    WIDTH_BUCKET(monthly_charges, 0, 120, 6) AS charge_bucket,
+    MIN(monthly_charges) AS bucket_min,
+    MAX(monthly_charges) AS bucket_max,
+    COUNT(*) AS total_customers,
+    COUNT(*) FILTER (WHERE churn = 'Yes') AS churned_customers,
+    ROUND(100.0 * COUNT(*) FILTER (WHERE churn = 'Yes') / COUNT(*), 2) AS churn_rate_pct
+FROM customers_clean
+GROUP BY charge_bucket
+ORDER BY charge_bucket;
+
+
+-- =============================================================
+-- EXECUTIVE SUMMARY
+-- =============================================================
+-- Who's churning:
+--   26.54% overall churn (1,869 / 7,043 customers). Churn is concentrated in
+--   month-to-month contracts (42.71%, vs 11.27% one-year and 2.83% two-year),
+--   fiber optic internet subscribers (41.89%), electronic-check payers
+--   (45.29%), and customers in their first 6 months of tenure (52.94%).
+--
+-- Why they're churning:
+--   Contract flexibility, not price alone, is the dominant driver — but price
+--   compounds it: churn climbs from 8.97% to 36.91% as MonthlyCharges rises
+--   (Q18), and the single riskiest segment, month-to-month + fiber optic,
+--   churns at 54.61%. Within that segment, missing tech support is a further
+--   red flag: fiber + no tech support churns at 49.37% and represents
+--   $94,900.80/month at risk on its own (Q13).
+--
+-- What it's costing:
+--   $139,130.85 in monthly recurring revenue is already lost to churned
+--   customers (Q7). Critically, one segment — month-to-month + fiber optic —
+--   accounts for 72.22% of all revenue at risk across every contract x
+--   internet-service combination (Q17), meaning remediation can be tightly
+--   targeted rather than spread thin across the whole base.
+--
+-- Recommendations:
+--   1. Prioritize a retention offer (discounted term pricing or a free
+--      tech-support trial) for month-to-month + fiber optic customers —
+--      the highest-churn, highest-revenue-at-risk segment by a wide margin.
+--   2. Bundle tech support into fiber optic plans by default, or promote it
+--      aggressively at signup — the fiber + no-tech-support combination alone
+--      represents ~$95K/month of exposure.
+--   3. Target retention outreach at the 0-6 month tenure window (52.94%
+--      churn) with an onboarding/check-in program, since risk is heavily
+--      front-loaded and early intervention has the largest addressable pool.
+--
+-- Open question for Phase 3 (statistical analysis):
+--   The add-on-services relationship (Q11) is non-monotonic — churn rises
+--   from 21.41% (0 add-ons) to 45.76% (1 add-on) before falling steadily to
+--   5.28% (6 add-ons). This needs a proper significance test rather than a
+--   surface read, since it doesn't fit a simple "more add-ons = safer" story.
